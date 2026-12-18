@@ -213,6 +213,30 @@ val target = QueueSyncUpTarget(externalIdFieldName = null) // optional upsert ke
 syncManager.syncUp(target, SyncOptions.optionsForSyncUp(emptyList()), SyncQueue.QUEUE_SOUP, "queueSync", callback)
 ```
 
+**JSON sync config.** In `usersyncs.json` / `globalsyncs.json`, a sync up with `"target": {"type": "queue", ...}` creates a `QueueSyncUpTarget` (`syncType` stays `syncUp`). The target accepts `externalIdFieldName`, `onPermanentError` (`PARK` / `STOP`) and `maxAttempts`. `soupName` is optional and defaults to `SyncQueue.QUEUE_SOUP`. As for any config sync, an existing sync with the same name is left alone. The `androidImpl` key still works and takes precedence.
+
+```json
+{
+  "syncs": [{
+    "syncName": "queueSyncUp",
+    "syncType": "syncUp",
+    "options": {"mergeMode": "LEAVE_IF_CHANGED", "fieldlist": ["Name"]},
+    "target": {"type": "queue", "onPermanentError": "PARK", "maxAttempts": 3}
+  }]
+}
+```
+
+#### Conflict check (`LEAVE_IF_CHANGED`)
+
+Under `mergeMode` `LEAVE_IF_CHANGED`, before an `UPDATE` or `DELETE` of a server record is sent, the replay retrieves its modification date (`GET sobjects/<type>/<id>?fields=<modificationDateFieldName>`) and compares it with the one in the record soup, with the comparison of flag-based sync up: the entry is sent if the local date is missing or is at least the server date (or both records are deleted); otherwise it is a conflict.
+
+- The check is done once per record per run, at its first `UPDATE` / `DELETE` entry. Later entries of the record are not checked (the previous send moved the server date).
+- Not checked: `CREATE`, records of local ids, records created or re-created in the same run, and entries retried through `retryParkedEntries` (the app decided to send them). `OVERWRITE` never checks.
+- A conflict parks the entry and its dependants, even with `onPermanentError` = `STOP` (it is a decision for the app, not a failure), with `lastError` "Server record changed since the last sync down" (or "Server record was deleted" when the retrieve gets a 404 `NOT_FOUND` / `ENTITY_IS_DELETED`). `attempts` is incremented.
+- A `DELETE` whose record is already gone on the server succeeds without a request.
+- Other 4xx answers of the retrieve are record-level errors (handled by `onPermanentError`); 5xx, 401, 408, 429 or no answer fail the sync, the entry stays pending with `attempts` + 1. A 2xx answer without the date is treated like a transient failure.
+- Known limitation: a record edited again after a successful sync up, without a sync down in between, still holds the older server date locally, so its next `UPDATE` looks like a conflict. Run a sync down (which refreshes the date) before editing the record again.
+
 Constructor (`@JvmOverloads`):
 
 ```kotlin
@@ -259,15 +283,18 @@ The 15- and 18-character forms of a server id are one record. The `(soupName, lo
 
 A parked entry has `status` `PARKED` and is never replayed or counted in `totalSize`. Its dependants (later entries of the same record, entries that refer to it, upserts on the same external id) are parked with it. A parked dependant makes only the entries queued **after it** wait: an earlier independent entry of the same record is still sent.
 
-- There is no public inspection, unpark or discard API yet. Query the queue soup with SmartStore, for example:
+- Each entry carries `lastError`, `attempts`, `soupName`, `recordId` and `kind`.
+- Inspect and act on parked entries with the `SyncManager` API:
 
-```sql
-SELECT {mobilesync_queue:_soup} FROM {mobilesync_queue}
-WHERE {mobilesync_queue:status} = 'PARKED' ORDER BY {mobilesync_queue:sequence}
-```
+| Call | Effect |
+|---|---|
+| `listParkedEntries(): List<JSONObject>` | The parked entries, in `sequence` order (copies of the queue entries) |
+| `retryParkedEntries(sequences: List<Long>)` | Sets the entries and their parked dependants back to `PENDING`, `attempts` = 0 (`lastError` is kept until the next replay). The given entries get `skipConflictCheck` = true, so the next run sends them without the conflict check; the marker goes away with the entry |
+| `discardParkedEntries(sequences: List<Long>)` | Removes the entries and all their dependants, sends nothing. The local record of a discarded `CREATE` is deleted; for the other kinds the record keeps its content and its flags and `__last_error__` are cleared once no entry of the record remains (a sync down brings the server version back) |
 
-- Each entry carries `attempts`, `soupName`, `recordId` and `kind`. `lastError` is the error of the replay, local (such as a missing record, parked before any request) or from the server. A dependant parked before any send (because the entry it depends on is parked) has none, so read it as optional (`optString`).
-- Putting entries back to `PENDING` is internal for now (`SyncQueue.unpark`, `internal`). The next run then sends them in `sequence` order.
+- Every sequence must be a parked entry: otherwise nothing is changed and a `MobileSyncException` is thrown. An empty list does nothing. Each call is one SmartStore transaction.
+- Retry and discard find the dependants of an entry from the queue alone: entries of the same record, entries pointing to it (`parentRef`, top-level `changes` values). The upsert external-id rule of the run (upserts on the same external id) is not applied, because there is no target at hand.
+- `QueueSyncUpTask` re-reads each entry just before sending it: an entry discarded after the run started is skipped.
 
 #### Tests
 
@@ -276,7 +303,7 @@ WHERE {mobilesync_queue:status} = 'PARKED' ORDER BY {mobilesync_queue:sequence}
   -Pandroid.testInstrumentationRunnerArguments.class=com.salesforce.androidsdk.mobilesync.manager.QueueSyncUpTaskTest
 ```
 
-Network-free classes: `QueueSyncUpTaskTest`, `QueueErrorPolicyTest`, `QueueSyncDownConsistencyTest` (package `com.salesforce.androidsdk.mobilesync.manager`) and `SyncQueueTest` (package `com.salesforce.androidsdk.mobilesync.util`). `QueueSyncUpOrgTest` needs org credentials in `shared/test/test_credentials.json`.
+Network-free classes: `QueueSyncUpTaskTest`, `QueueErrorPolicyTest`, `QueueConflictCheckTest`, `QueueInspectionTest`, `QueueSyncDownConsistencyTest` (package `com.salesforce.androidsdk.mobilesync.manager`) and `SyncQueueTest` (package `com.salesforce.androidsdk.mobilesync.util`). `QueueSyncUpOrgTest` needs org credentials in `shared/test/test_credentials.json`.
 
 ### Known Limitations
 
@@ -290,19 +317,15 @@ Android-specific:
 
 Behavior shared with iOS:
 
-- `createFieldlist` / `updateFieldlist` are ignored; `mergeMode` and `fieldlist` are read only by the 404 re-create; there is no conflict check yet.
-- The 404 re-create sends the fields of `fieldlist` present in the record, a cleared field (JSON null) as an explicit null like any `CREATE` or `PATCH`.
-- The 404 re-create is done only when it is clearly safe, otherwise the update is parked (with `lastError`) and the app decides. One predicate: the record is re-created only if it has no other entry that is `PARKED` (a dependant parked behind a failed entry included: the cached row holds the fields of edits that are not validated yet), no entry of the record, the one being replayed included, assigns the external id field (its value would be posted from the cached row before it is validated), and its cached external id matches the key of no older parked upsert of the same object (the repaired upsert would land on the re-created record and overwrite the newer edit). The key is compared in its canonical form on both sides (a cached number `1.0E-5` is the key `0.00001`); a value with no canonical key is not compared and the update is parked. A stop request is honored before the re-create `POST` (the entry stays pending, the sync ends `STOPPED`).
-- An entry dropped by a sync down while its request is in flight (the server version won) is re-read when the answer comes: after a record-level answer (a permanent error, or a success) nothing is recorded, parked, rekeyed or removed for it, the record and the edits queued since stay as they are, and the replay goes on; the check is made in the same transaction as the write it guards. A transport error (for example HTTP 503) still fails the run, without recording the failure. Under the `STOP` policy a permanent error on an entry that was dropped meanwhile stops nothing: the replay goes on. A `POST` (a `CREATE`, or a re-create) that succeeds after that cannot be undone: the record it created stays on the server, not linked to any local row (a warning is logged). Under `LEAVE_IF_CHANGED`, a record is checked against the dirty rows by its own key and by the key of the row the save replaces (the one its `_soupEntryId` names, else the one the same typed lookup as the upsert finds: an incoming `42.0` is the stored `42` of an integer index). A dirty row is recognized by that row identity (its soup entry id), not by a key string, so a row whose JSON key and indexed key differ is still left alone; a dirty row without a value for the custom key is ignored by the key check. With `getIdsToSkip` overridden the identity check is not added: the override is the policy.
-- A sync down that replaces a local, not yet created record by its server version through a custom id field (for example an external id) drops the entries of that record and points the entries that reference it (`parentRef`, `changes`) to the server `Id`. With `LEAVE_IF_CHANGED`, a parent-children tree is skipped when any of its children has a dirty row, whatever parent that row points to now (a reparented child that is not sent yet).
+- `createFieldlist` / `updateFieldlist` are ignored; `mergeMode` is read by the conflict check and the 404 rule, `fieldlist` only by the 404 re-create.
+- The conflict check compares the modification date of the record soup with the server one: a record edited again after a successful sync up, without a sync down in between, looks like a conflict.
 - A plain `CREATE` or a 404 re-create is a `POST`: if the server commits it but the answer or the local commit is lost, a retry creates a second record. Set `externalIdFieldName` to a **Unique** External Id field with a stable value to make the CREATE an upsert.
 - **In-flight race:** if a sync down saves a record while the replay is already sending an entry of that record, the entry's row is dropped but the request may already be on the wire. The server then holds the local edit, and the next sync down brings it back.
 - **Interrupted `CREATE`:** a `CREATE` whose answer was lost is not dropped by sync down by its local id (never a server id) and is sent again on the next run, unless a sync down meanwhile replaced the local row through a custom id field: the entry is then dropped (see the sync down bullet above), and what depends on it follows the server record.
 - **Cross-soup copies:** copies of the same server id in other soups are not rewritten by the 404 re-create; under `OVERWRITE` each gets its own re-create, which can create a duplicate.
 - **`OVERWRITE` window:** an edit made between the page snapshot and its save is overwritten and its entries are dropped (the server wins, by design).
 - **Crash between a send and its commit:** a crash after a successful send leaves the entry, which is replayed on the next run.
-- There is no unpark, retry or discard API yet.
-- Not covered yet: a write API that populates `parentRef`, per-field conflicts, batching, coalescing, `type: "queue"` in the JSON sync config, Cordova / React Native bridges.
+- Not covered yet: a write API that populates `parentRef`, per-field conflicts, batching, coalescing, Cordova / React Native bridges.
 
 ### Callbacks
 
