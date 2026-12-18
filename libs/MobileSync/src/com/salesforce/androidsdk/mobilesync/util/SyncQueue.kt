@@ -359,6 +359,11 @@ object SyncQueue {
         return queryBySequence(store, SOUP_COLUMN, where, ::soupRow)
     }
 
+    /** Returns the soup entry ids of the entries that are [Status.PARKED] right now */
+    @Throws(JSONException::class)
+    internal fun parkedEntryIds(store: SmartStore): Set<Long> =
+        queryBySequence(store, "{$QUEUE_SOUP:${SmartStore.SOUP_ENTRY_ID}}", "{$QUEUE_SOUP:$STATUS} = '${Status.PARKED.name}'") { row -> row.getLong(0) }.toSet()
+
     /** Returns the entries with status [Status.PARKED], ordered by [SEQUENCE] */
     @Throws(JSONException::class)
     internal fun parkedEntries(store: SmartStore): List<JSONObject> {
