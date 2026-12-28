@@ -1062,8 +1062,9 @@ open class QueueSyncUpTask(syncManager: SyncManager, sync: SyncState, callback: 
             target.checkConflict(syncManager, sobjectType, recordId, localDate, isDelete)
         } catch (e: Exception) {
             if (!alive()) return CheckDecision.HANDLED
-            // Nothing is charged to a changed entry, the sync fails all the same
-            if (!changed()) recordFailure(target, entryId, entry, e.message ?: e.toString())
+            // A failure obtained for an older version of the entry is not applied to the changed one: no attempt, no failure
+            if (changed()) return CheckDecision.RESTART
+            recordFailure(target, entryId, entry, e.message ?: e.toString())
             throw e
         }
         // The sync may have been stopped while the request was in flight: do not go on to the write it precedes

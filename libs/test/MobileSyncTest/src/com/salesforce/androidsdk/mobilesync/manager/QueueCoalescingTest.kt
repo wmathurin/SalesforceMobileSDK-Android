@@ -515,6 +515,30 @@ class QueueCoalescingTest {
         }
     }
 
+    @Test
+    fun test_givenMergeWhileTheLookupIsInFlight_whenTheLookupFailsInTransport_thenNoAttemptAndTheReplayRestarts() {
+        insertCleanRecord(CONTACTS, "003C", type = "Contact", modDate = LOCAL_TS)
+        manager.updateLocal(CONTACTS, "003C", JSONObject().put("LastName", "x"))
+        var lookups = 0
+        client.responder = {
+            if (it.method == RestRequest.RestMethod.GET) {
+                if (++lookups == 1) throw java.io.IOException("down") else Reply(200, """{"LastModifiedDate":"$OLDER_TS"}""")
+            } else {
+                null
+            }
+        }
+        client.onRequest = {
+            if (it.method == RestRequest.RestMethod.GET && lookups == 0) manager.updateLocal(CONTACTS, "003C", JSONObject().put("Phone", "1"))
+        }
+
+        val sync = runQueueSync()
+
+        assertEquals(SyncState.Status.DONE, sync.status)
+        assertEquals(2, lookups)
+        assertEquals("1", client.requests.last().requestBodyAsJson.getString("Phone"))
+        assertEquals(0, entries().size)
+    }
+
     // endregion
 
     // region OVERWRITE recovery
