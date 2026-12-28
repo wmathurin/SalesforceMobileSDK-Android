@@ -603,10 +603,12 @@ class QueueCoalescingTest {
         }
         assertEquals(3, entries().size)
         val calls = mutableListOf<List<String>>()
+        val bodies = HashMap<String, JSONObject>()
         var edited = false
         client.responder = { request ->
             val subs = request.requestBodyAsJson.getJSONArray("compositeRequest")
             calls.add((0 until subs.length()).map { k -> subs.getJSONObject(k).let { "${it.getString("method")} ${it.getString("url").substringAfter("/sobjects/")}" } })
+            for (k in 0 until subs.length()) subs.getJSONObject(k).let { bodies[it.getString("url").substringAfterLast("/")] = it.getJSONObject("body") }
             if (!edited) {
                 edited = true
                 assertEquals(3, SyncQueue.inFlightEntryCount(store))
@@ -627,9 +629,60 @@ class QueueCoalescingTest {
         assertEquals(SyncState.Status.DONE, sync.status)
         assertEquals(listOf(listOf("PATCH Account/001A", "PATCH Account/001B", "PATCH Account/001C")), calls)
         assertEquals(0, SyncQueue.inFlightEntryCount(store))
+        // Every payload carries both edits of its record, and the edit made while it was sent is not in it
+        for (id in listOf("001A", "001B", "001C")) {
+            assertEquals("n1-$id", bodies.getValue(id).getString("Name"))
+            assertEquals("1", bodies.getValue(id).getString("Phone"))
+            assertFalse(bodies.getValue(id).has("Fax"))
+        }
         val left = entries().single()
         assertEquals("001A", left.getString(SyncQueue.RECORD_ID))
         assertEquals("""{"Fax":"9"}""", left.getJSONObject(SyncQueue.CHANGES).toString())
+    }
+
+    @Test
+    fun test_givenMergeIntoTheTailOfABatchAfterItWasBuilt_whenBatchedSyncUp_thenStalePayloadNeverSentAndRebuiltOneSentOnce() {
+        QueueSyncUpTarget.defaultMaxBatchSize = QueueSyncUpTarget.MAX_BATCH_SIZE
+        for (id in listOf("001A", "001B", "001C")) {
+            insertCleanRecord(ACCOUNTS, id)
+            edit(id, "Name" to "n1-$id")
+        }
+        // The batch is built from these three entries; the tail one takes another edit before the dispatch
+        var merged = false
+        QueueSyncUpTask.beforeEntryMark = {
+            if (!merged) {
+                merged = true
+                edit("001C", "Fax" to "9")
+            }
+        }
+        val calls = mutableListOf<List<JSONObject>>()
+        client.responder = { request ->
+            val subs = request.requestBodyAsJson.getJSONArray("compositeRequest")
+            calls.add((0 until subs.length()).map { subs.getJSONObject(it) })
+            val out = JSONArray()
+            for (k in 0 until subs.length()) {
+                out.put(
+                    JSONObject().put("body", JSONObject.NULL).put("httpHeaders", JSONObject()).put("httpStatusCode", 204)
+                        .put("referenceId", subs.getJSONObject(k).getString("referenceId"))
+                )
+            }
+            Reply(200, JSONObject().put("compositeResponse", out).toString())
+        }
+
+        val sync = runQueueSync()
+
+        assertEquals(SyncState.Status.DONE, sync.status)
+        assertTrue(merged)
+        // The stale batch was abandoned before anything was sent: one request, with the merged payload, sent once
+        assertEquals(1, calls.size)
+        assertEquals(3, calls[0].size)
+        assertEquals(1, calls[0].count { it.getString("url").endsWith("001C") })
+        val tail = calls[0].single { it.getString("url").endsWith("001C") }.getJSONObject("body")
+        assertEquals("n1-001C", tail.getString("Name"))
+        assertEquals("9", tail.getString("Fax"))
+        assertEquals(0, entries().size)
+        assertEquals(0, SyncQueue.inFlightEntryCount(store))
+        assertFalse(findRecord(ACCOUNTS, "001C")!!.getBoolean(SyncTarget.LOCAL))
     }
 
     // endregion
