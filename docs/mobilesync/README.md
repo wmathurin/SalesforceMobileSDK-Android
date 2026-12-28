@@ -379,7 +379,15 @@ Behavior shared with iOS:
 - **Cross-soup copies:** copies of the same server id in other soups are not rewritten by the 404 re-create; under `OVERWRITE` each gets its own re-create, which can create a duplicate.
 - **`OVERWRITE` window:** an edit made between the page snapshot and its save is overwritten and its entries are dropped (the server wins, by design).
 - **Crash between a send and its commit:** a crash after a successful send leaves the entry, which is replayed on the next run.
-- Not covered yet: re-parenting an existing record, per-field conflicts, batching of upserts and of `OVERWRITE` updates, coalescing, Cordova / React Native bridges.
+- Not covered yet: re-parenting an existing record, per-field conflicts, batching of upserts and of `OVERWRITE` updates, folding an UPDATE into an unsent CREATE, Cordova / React Native bridges.
+
+### Coalescing
+
+`updateLocal` merges the edit into the last entry of the whole queue (any soup, any status) when that entry is an UPDATE of the same record (same soup, same record id string), is `PENDING`, is not marked `skipConflictCheck`, is not being sent, and has the same `sobjectType`. Otherwise the edit is appended as before: `A, A` gives one entry, `A, B, A` gives three, and a CREATE followed by an UPDATE of its record stays two entries. The entry keeps its `sequence`, `status`, `attempts`, `lastError` and `parentRef`; `changes` is the old object overlaid by the new one (a `null` is a value and overrides); `impreciseFields` keeps the markers of the fields the new edit did not touch. The record row is written as for an append, and the merge is in the same transaction. A merged entry is one entry for discard and retry. The replay never merges.
+
+The replay marks the UPDATE it sends as in flight, per entry, right before the request (a batch marks its members at the dispatch boundary). An edit made meanwhile is appended after it, stays `PENDING` and the record stays dirty: the next sync up sends it. The mark is held until the outcome is written, including the re-create that follows a 404 under `OVERWRITE`. After marking, and before applying the answer of a conflict lookup, the replay reads the entry again: if `changes`, `impreciseFields` or `status` differ from the version the eligibility checks were made for, nothing is sent or applied and the replay restarts at that entry.
+
+Under `OVERWRITE`, a 404 on an UPDATE is recovered by a re-create only if the body carries every field of the entry's `changes`; otherwise the entry is parked.
 
 ### Batching
 
