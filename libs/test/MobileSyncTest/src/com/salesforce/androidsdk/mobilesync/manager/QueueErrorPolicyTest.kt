@@ -96,7 +96,7 @@ class QueueErrorPolicyTest {
         insertCleanRecord(ACCOUNTS, "001R", "Account")
         insertCleanRecord(ACCOUNTS, "001S", "Account")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         manager.updateLocal(ACCOUNTS, "001S", JSONObject().put("Name", "s1"))
         client.responder = { if (it.path.endsWith("001R")) Reply(400, REJECTED) else null }
 
@@ -217,7 +217,7 @@ class QueueErrorPolicyTest {
     fun test_givenUnparkedEntries_whenSyncUp_thenSentInSequenceOrder() {
         insertCleanRecord(ACCOUNTS, "001R", "Account")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         client.responder = { Reply(400, REJECTED) }
         runQueueSync()
         client.requests.clear()
@@ -332,7 +332,7 @@ class QueueErrorPolicyTest {
         insertCleanRecord(ACCOUNTS, "001R", "Account")
         insertCleanRecord(ACCOUNTS, "001S", "Account")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         manager.updateLocal(ACCOUNTS, "001S", JSONObject().put("Name", "s1"))
         client.responder = { Reply(500, "[]") }
         val target = QueueSyncUpTarget(maxAttempts = 2)
@@ -383,7 +383,7 @@ class QueueErrorPolicyTest {
     fun test_given404OnUpdateWithLeaveIfChanged_whenSyncUp_thenParkedWithServerError() {
         insertCleanRecord(ACCOUNTS, "001U", "Account")
         manager.updateLocal(ACCOUNTS, "001U", JSONObject().put("Name", "u1"))
-        manager.updateLocal(ACCOUNTS, "001U", JSONObject().put("Phone", "u2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001U", JSONObject().put("Phone", "u2"))
         client.responder = { Reply(404, NOT_FOUND) }
 
         val sync = runQueueSync(options = SyncOptions.optionsForSyncUp(listOf("Name"), MergeMode.LEAVE_IF_CHANGED))
@@ -557,7 +557,7 @@ class QueueErrorPolicyTest {
     fun test_given404OnUpdate_whenAnotherPendingEntryOfTheRecord_thenParkedWithSingleError() {
         insertCleanRecord(ACCOUNTS, "001U", "Account")
         manager.updateLocal(ACCOUNTS, "001U", JSONObject().put("Name", "u1"))
-        manager.updateLocal(ACCOUNTS, "001U", JSONObject().put("Phone", "1"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001U", JSONObject().put("Phone", "1"))
         client.responder = { if (it.method == RestMethod.PATCH) Reply(404, NOT_FOUND) else null }
 
         runQueueSync(options = SyncOptions.optionsForSyncUp(listOf("Name", "Phone"), MergeMode.OVERWRITE))
@@ -841,7 +841,7 @@ class QueueErrorPolicyTest {
         insertCleanRecord(ACCOUNTS, "001B", "Account")
         manager.updateLocal(ACCOUNTS, "001A", JSONObject().put("Name", "a1")) // rejected
         manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("Name", "First"))
-        manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("Name", "Second").put("ParentId", "001A")) // parked: depends on A
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001B", JSONObject().put("Name", "Second").put("ParentId", "001A")) // parked: depends on A
         client.responder = {
             when {
                 it.path.endsWith("Account/001A") -> Reply(400, REJECTED)
@@ -1191,7 +1191,7 @@ class QueueErrorPolicyTest {
         // Only assigns the external id of U to B: sent, B is gone (404): not re-created, parked behind U
         manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("ExtId__c", "X"))
         // Newer edit of B
-        manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("Name", "newer"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001B", JSONObject().put("Name", "newer"))
         client.responder = {
             when {
                 it.method == RestMethod.GET -> Reply(404, NOT_FOUND)
@@ -1390,7 +1390,7 @@ class QueueErrorPolicyTest {
         manager.updateLocal(ACCOUNTS, "001A", JSONObject().put("Name", "a1"))
         manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("Name", "b1"))
         // Refers to A: parked with A's rejected edit, but only what comes after it must wait for it
-        manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("AccountId", "001A"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001B", JSONObject().put("AccountId", "001A"))
         client.responder = { if (it.path.endsWith("Account/001A")) Reply(400, REJECTED) else null }
 
         val sync = runQueueSync()

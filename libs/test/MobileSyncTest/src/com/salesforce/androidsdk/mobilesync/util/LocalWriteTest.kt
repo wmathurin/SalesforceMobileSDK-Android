@@ -860,8 +860,10 @@ class LocalWriteTest {
     @Test
     fun test_givenMoreThanTenWrites_whenQueryingBySequence_thenOrderIsNumeric() {
         insertCleanRecord("A", name = "a", phone = "0")
+        insertCleanRecord("B", name = "b", phone = "0")
 
-        (1..12).forEach { manager.updateLocal(SOUP, "A", JSONObject().put("Phone", "$it")) }
+        // Alternating records: consecutive edits of one record would be merged into one entry
+        (1..12).forEach { manager.updateLocal(SOUP, if (it % 2 == 1) "A" else "B", JSONObject().put("Phone", "$it")) }
 
         val entries = queueEntries()
         assertEquals(12, entries.length())

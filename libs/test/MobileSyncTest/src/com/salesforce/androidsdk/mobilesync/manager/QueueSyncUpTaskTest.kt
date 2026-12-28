@@ -496,7 +496,7 @@ class QueueSyncUpTaskTest {
     fun test_givenUpdateWithLaterEntryForSameRecord_whenSyncUp_thenRecordStaysDirtyUntilLast() {
         insertCleanRecord(ACCOUNTS, "001U", "Account")
         manager.updateLocal(ACCOUNTS, "001U", JSONObject().put("Name", "n1"))
-        manager.updateLocal(ACCOUNTS, "001U", JSONObject().put("Phone", "p2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001U", JSONObject().put("Phone", "p2"))
         var dirtyWhenSendingSecond: Boolean? = null
         client.onRequest = {
             if (client.requests.size == 2) {
@@ -798,7 +798,7 @@ class QueueSyncUpTaskTest {
     fun test_givenCreateAndTwoUpdates_whenSyncUp_thenDirtyUntilLastEntry() {
         manager.createLocal(ACCOUNTS, account("local_1"))
         manager.updateLocal(ACCOUNTS, "local_1", JSONObject().put("Phone", "1"))
-        manager.updateLocal(ACCOUNTS, "local_1", JSONObject().put("Phone", "2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "local_1", JSONObject().put("Phone", "2"))
         client.nextIds.add("001S")
         val seen = mutableListOf<JSONObject>()
         client.onRequest = { if (client.requests.size > 1) seen.add(findRecord(ACCOUNTS, "001S")!!) }
@@ -1161,7 +1161,7 @@ class QueueSyncUpTaskTest {
         insertCleanRecord(ACCOUNTS, "001A", "Account")
         insertCleanRecord(ACCOUNTS, "001B", "Account")
         manager.updateLocal(ACCOUNTS, "001A", JSONObject().put("Name", "older"))
-        manager.updateLocal(ACCOUNTS, "001A", JSONObject().put("Name", "newer"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001A", JSONObject().put("Name", "newer"))
         manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("Name", "other"))
         var rejectOnce = true
         // The server keeps the value of the last accepted PATCH
@@ -2329,7 +2329,7 @@ class QueueSyncUpTaskTest {
         insertCleanRecord(ACCOUNTS, "001B", "Account", mapOf("Name" to "b"))
         manager.createLocal(ACCOUNTS, account("local_u").put("Name", "old").put("ExtId__c", "K"))
         manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("Name", "new"))
-        manager.updateLocal(ACCOUNTS, "001B", JSONObject().put("ExtId__c", "K"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001B", JSONObject().put("ExtId__c", "K"))
         client.responder = {
             when {
                 it.method == RestRequest.RestMethod.GET -> Reply(404, "[]")

@@ -137,7 +137,7 @@ class QueueInspectionTest {
     fun test_givenParkedRootAndDependant_whenRetryRoot_thenBothPendingRootSkipsCheckAndNextSyncSendsInOrder() {
         insertCleanRecord(ACCOUNTS, "001R")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         client.responder = { Reply(400, REJECTED) }
         runQueueSync()
         assertEquals(listOf("PARKED", "PARKED"), statuses())
@@ -167,7 +167,7 @@ class QueueInspectionTest {
     fun test_givenParkedDependantOnly_whenRetried_thenPendingThenParkedAgainByNextReplayWithoutRequest() {
         insertCleanRecord(ACCOUNTS, "001R")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         client.responder = { Reply(400, REJECTED) }
         runQueueSync()
         val parked = manager.listParkedEntries()
@@ -249,11 +249,11 @@ class QueueInspectionTest {
     fun test_givenRetryRightAfterTheReplayReadTheQueue_whenNewerEntryPending_thenNewerNotSentBeforeOlder() {
         insertCleanRecord(ACCOUNTS, "001R")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "old1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "old2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "old2"))
         client.responder = { Reply(400, REJECTED) }
         runQueueSync()
         assertEquals(listOf("PARKED", "PARKED"), statuses())
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "newer"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "newer"))
         client.requests.clear()
         client.responder = { null }
         // The app retries the older entries while the replay starts: the newer one must still wait for them
@@ -808,14 +808,14 @@ class QueueInspectionTest {
     @Test
     fun test_givenEntryAppendedBetweenPages_whenSnapshotRead_thenNotInSnapshot() {
         insertCleanRecord(ACCOUNTS, "001R")
-        for (i in 1..4) manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "n$i"))
+        for (i in 1..4) QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Name", "n$i"))
         val oldPageSize = SyncQueue.queryPageSize
         SyncQueue.queryPageSize = 2
         var appended = false
         SyncQueue.afterPageRead = {
             if (!appended) {
                 appended = true
-                manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "late"))
+                QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Name", "late"))
             }
         }
         try {
@@ -944,7 +944,7 @@ class QueueInspectionTest {
     fun test_givenOtherEntryRemainsForRecord_whenDiscard_thenFlagsStay() {
         insertCleanRecord(ACCOUNTS, "001R")
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         client.responder = { Reply(400, REJECTED) }
         runQueueSync()
         // Only the second entry is discarded (a dependant): the first remains for the record

@@ -400,7 +400,7 @@ class QueueConflictCheckTest {
         insertCleanRecord(ACCOUNTS, "001R", LOCAL_TS)
         insertCleanRecord(ACCOUNTS, "001S", LOCAL_TS)
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         manager.createLocal(CONTACTS, contact("local_c").put("AccountId", "001R"))
         manager.updateLocal(ACCOUNTS, "001S", JSONObject().put("Name", "s1"))
         client.responder = { if (it.path.contains("001R")) Reply(200, """{"LastModifiedDate":"$NEWER_TS"}""") else if (it.method == RestMethod.GET) Reply(200, """{"LastModifiedDate":"$OLDER_TS"}""") else null }
@@ -418,7 +418,7 @@ class QueueConflictCheckTest {
     fun test_givenTwoUpdatesOfOneRecord_whenServerOlder_thenOneRetrieveBothSentInOrder() {
         insertCleanRecord(ACCOUNTS, "001R", LOCAL_TS)
         manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Name", "r1"))
-        manager.updateLocal(ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
+        QueueCoalescingTest.updateAsNewEntry(store, manager, ACCOUNTS, "001R", JSONObject().put("Phone", "r2"))
         client.responder = serverDate(OLDER_TS)
 
         val sync = runQueueSync()

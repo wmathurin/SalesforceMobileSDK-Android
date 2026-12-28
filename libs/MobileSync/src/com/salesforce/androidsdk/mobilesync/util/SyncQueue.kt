@@ -284,9 +284,61 @@ object SyncQueue {
             record.put(SyncTarget.LOCALLY_UPDATED, true)
             val saved = store.update(soupName, record, entryId, false)
                 ?: throw MobileSyncException("Failed to update record $id in $soupName")
-            appendEntry(store, soupName, id, objectType(record), Kind.UPDATE, changesCopy, imprecise)
+            val last = lastEntry(store)
+            if (last != null && canMergeInto(store, last, soupName, id, objectType(record))) {
+                beforeEntryMerge?.invoke()
+                mergeInto(store, last, changesCopy, imprecise)
+            } else {
+                appendEntry(store, soupName, id, objectType(record), Kind.UPDATE, changesCopy, imprecise)
+            }
             saved
         }
+    }
+
+    /** Test hook: called inside the [updateLocal] transaction, right before the entry that takes the new changes is written */
+    @Volatile
+    internal var beforeEntryMerge: (() -> Unit)? = null
+
+    /** The last entry of the whole queue (highest sequence, any soup, any status), or null if the queue is empty */
+    private fun lastEntry(store: SmartStore): JSONObject? {
+        if (!store.hasSoup(QUEUE_SOUP)) return null
+        val sql = "SELECT $SOUP_COLUMN FROM {$QUEUE_SOUP} ORDER BY {$QUEUE_SOUP:$SEQUENCE} DESC"
+        val rows = store.query(QuerySpec.buildSmartQuerySpec(sql, 1), 0)
+        return if (rows.length() == 0) null else soupRow(rows.getJSONArray(0))
+    }
+
+    /**
+     * True if an UPDATE of [id] in [soupName] can be folded into [last]: an UPDATE of the same record, still pending,
+     * subject to the conflict check, not being sent, for the same object type.
+     */
+    private fun canMergeInto(store: SmartStore, last: JSONObject, soupName: String, id: String, sobjectType: String?): Boolean =
+        last.optString(KIND) == Kind.UPDATE.name &&
+            last.optString(SOUP_NAME) == soupName &&
+            last.optString(RECORD_ID) == id &&
+            last.optString(STATUS) == Status.PENDING.name &&
+            !last.optBoolean(SKIP_CONFLICT_CHECK, false) &&
+            !isEntryInFlight(store, last.getLong(SmartStore.SOUP_ENTRY_ID)) &&
+            last.optString(SOBJECT_TYPE) == (sobjectType ?: "")
+
+    /**
+     * Folds [changes] into [entry]: the new values win (a null is a value), the markers of the fields the new changes
+     * override are replaced by the new ones. Sequence, status, attempts, lastError and parentRef are kept.
+     */
+    private fun mergeInto(store: SmartStore, entry: JSONObject, changes: JSONObject, imprecise: org.json.JSONArray) {
+        val merged = entry.optJSONObject(CHANGES) ?: JSONObject()
+        for (key in changes.keys()) merged.put(key, changes.get(key))
+        entry.put(CHANGES, merged)
+        val markers = org.json.JSONArray()
+        entry.optJSONArray(IMPRECISE_FIELDS)?.let { old ->
+            for (i in 0 until old.length()) {
+                val field = old.getString(i)
+                if (!changes.has(field)) markers.put(field)
+            }
+        }
+        for (i in 0 until imprecise.length()) markers.put(imprecise.get(i))
+        if (markers.length() > 0) entry.put(IMPRECISE_FIELDS, markers) else entry.remove(IMPRECISE_FIELDS)
+        store.update(QUEUE_SOUP, entry, entry.getLong(SmartStore.SOUP_ENTRY_ID), false)
+            ?: throw MobileSyncException("Failed to update entry of $QUEUE_SOUP")
     }
 
     /**
@@ -433,6 +485,37 @@ object SyncQueue {
         val key = inFlightKey(soupName, recordId)
         inFlightCreates.computeIfPresent(store.database.path!!) { _, set ->
             set.remove(key)
+            if (set.isEmpty()) null else set
+        }
+    }
+
+    /** UPDATEs being sent, per store (by database path), by entry id: an edit made meanwhile is queued as an entry of its own */
+    private val inFlightEntries = java.util.concurrent.ConcurrentHashMap<String, MutableSet<Long>>()
+
+    internal fun isEntryInFlight(store: SmartStore, entryId: Long): Boolean =
+        inFlightEntries[store.database.path]?.contains(entryId) == true
+
+    /** Number of entries marked by [markEntryInFlight] (for tests) */
+    internal fun inFlightEntryCount(store: SmartStore): Int = inFlightEntries[store.database.path]?.size ?: 0
+
+    /**
+     * Marks the entry as in flight, under the monitor of the database (like [inTransaction], so that it is atomic with
+     * the merge of [updateLocal]) with the entry read again: false if it is gone or not pending anymore.
+     */
+    internal fun markEntryInFlight(store: SmartStore, entryId: Long): Boolean =
+        synchronized(store.database) {
+            val entry = readEntry(store, entryId)
+            if (entry == null || entry.optString(STATUS) != Status.PENDING.name) return false
+            inFlightEntries.compute(store.database.path!!) { _, set ->
+                (set ?: java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()).also { it.add(entryId) }
+            }
+            true
+        }
+
+    /** Clears the mark of [markEntryInFlight] (idempotent) */
+    internal fun clearEntryInFlight(store: SmartStore, entryId: Long) {
+        inFlightEntries.computeIfPresent(store.database.path!!) { _, set ->
+            set.remove(entryId)
             if (set.isEmpty()) null else set
         }
     }
